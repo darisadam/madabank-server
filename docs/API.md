@@ -43,8 +43,11 @@ Authenticate user and receive JWT tokens.
   ```json
   {
     "email": "user@example.com",
-    "password": "securepassword123"
+    "password": "securepassword123",
+    "encrypted_password": "RSA_ENCRYPTED_BASE64_STRING" 
   }
+  ```
+  _Note: You can provide either `password` OR `encrypted_password`._
   ```
 - **Response (200 OK):**
   ```json
@@ -341,7 +344,9 @@ Resolve a QR string to account details before transfer.
     "account_id": "uuid",
     "card_holder_name": "JOHN DOE",
     "card_type": "debit",
-    "daily_limit": 1000.00
+    "daily_limit": 1000.00,
+    "encrypted_card_number": "RSA_ENCRYPTED_CARD_PAN",
+    "encrypted_cvv": "RSA_ENCRYPTED_CVV"
   }
   ```
 - **Response (201 Created):**
