@@ -20,7 +20,7 @@ pipeline {
         GO_VERSION = '1.24.12'
         
         // VPS Production Directory (existing infrastructure)
-        DEPLOY_DIR = '/opt/madabankapp'
+        DEPLOY_DIR = '/opt/madabankapp/madabank-server'
         
         // Environment Files (Removed: unused)
         // ENV_PROD = credentials('madabank-env-prod')
@@ -273,9 +273,9 @@ pipeline {
                                 -v /var/run/docker.sock:/var/run/docker.sock \\
                                 -v "$DEPLOY_DIR:$DEPLOY_DIR" \\
                                 -v /var/jenkins_home/.docker/config.json:/root/.docker/config.json \\
-                                -w "$DEPLOY_DIR" \\
+                                -w "$DEPLOY_DIR/docker" \\
                                 docker:latest \\
-                                compose up -d --force-recreate api
+                                compose up -d --force-recreate madabank-api
                             
                             # Wait for health check
                             sleep 20

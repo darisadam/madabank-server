@@ -297,7 +297,7 @@ services:
     container_name: madabank-api
     restart: always
     env_file:
-      - .env
+      - ../.env
     depends_on:
       postgres:
         condition: service_healthy
