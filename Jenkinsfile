@@ -258,6 +258,11 @@ pipeline {
                         sh '''
                             cd $DEPLOY_DIR
                             
+                            # 1. Update local repository on host to get latest config files (nginx, etc.)
+                            git fetch origin
+                            git checkout -f main
+                            git pull origin main
+
                             # Login to GHCR (Password via env var is safe)
                             echo $DOCKER_PASSWORD | docker login ghcr.io -u $DOCKER_USERNAME --password-stdin
                             
@@ -275,7 +280,7 @@ pipeline {
                                 -v /var/jenkins_home/.docker/config.json:/root/.docker/config.json \\
                                 -w "$DEPLOY_DIR/docker" \\
                                 docker:latest \\
-                                compose up -d --force-recreate madabank-api
+                                compose up -d --remove-orphans
                             
                             # Wait for health check
                             sleep 20
