@@ -119,10 +119,10 @@ func main() {
 
 	// Initialize services
 	securityService := service.NewSecurityService()
-	userService := service.NewUserService(userRepo, accountRepo, cardRepo, jwtService, redisClient, encryptor)
+	userService := service.NewUserService(userRepo, accountRepo, cardRepo, jwtService, redisClient, encryptor, securityService)
 	accountService := service.NewAccountService(accountRepo)
 	transactionService := service.NewTransactionService(transactionRepo, accountRepo, auditRepo, userRepo)
-	cardService := service.NewCardService(cardRepo, accountRepo, userRepo, encryptor)
+	cardService := service.NewCardService(cardRepo, accountRepo, userRepo, encryptor, securityService)
 
 	// Initialize handlers
 	userHandler := handlers.NewUserHandler(userService)
@@ -142,6 +142,7 @@ func main() {
 	router.Use(middleware.LoggerMiddleware())
 	router.Use(middleware.MetricsMiddleware())
 	router.Use(middleware.CORSMiddleware())
+	router.Use(middleware.SecurityHeadersMiddleware())
 	// Security: Set trusted proxies. For now, trusting local network.
 	// In production, this should be the ALB/Load Balancer IP or CIDR.
 	if err := router.SetTrustedProxies(nil); err != nil {
@@ -213,6 +214,33 @@ func main() {
 			auth.POST("/refresh", userHandler.RefreshToken)
 			auth.POST("/forgot-password", userHandler.ForgotPassword)
 			auth.POST("/reset-password", userHandler.ResetPassword)
+		}
+
+		// Auth routes that require authentication
+		authProtected := v1.Group("/auth")
+		authProtected.Use(middleware.AuthMiddleware(jwtService))
+		{
+			authProtected.POST("/change-password", userHandler.ChangePassword)
+			authProtected.POST("/2fa/verify", userHandler.Verify2FA)
+		}
+
+		// ALIAS: Root level auth routes to support legacy/mobile client expectation
+		// Mobile app expects /auth/login NOT /api/v1/auth/login
+		rootAuth := router.Group("/auth")
+		{
+			rootAuth.POST("/register", userHandler.Register)
+			rootAuth.POST("/login", userHandler.Login)
+			rootAuth.POST("/refresh", userHandler.RefreshToken)
+			rootAuth.POST("/forgot-password", userHandler.ForgotPassword)
+			rootAuth.POST("/reset-password", userHandler.ResetPassword)
+		}
+
+		// ALIAS: Root level protected auth routes
+		rootAuthProtected := router.Group("/auth")
+		rootAuthProtected.Use(middleware.AuthMiddleware(jwtService))
+		{
+			rootAuthProtected.POST("/change-password", userHandler.ChangePassword)
+			rootAuthProtected.POST("/2fa/verify", userHandler.Verify2FA)
 		}
 
 		// Protected routes

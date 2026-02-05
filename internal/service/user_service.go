@@ -25,17 +25,20 @@ type UserService interface {
 	UpdateProfile(userID uuid.UUID, req *user.UpdateUserRequest) (*user.User, error)
 	DeleteAccount(userID uuid.UUID) error
 	RefreshToken(refreshToken string) (*user.LoginResponse, error)
-	ForgotPassword(req *user.ForgotPasswordRequest) error
+	ForgotPassword(req *user.ForgotPasswordRequest) (string, error)
 	ResetPassword(req *user.ResetPasswordRequest) error
+	ChangePassword(userID uuid.UUID, req *user.ChangePasswordRequest) error
+	Verify2FA(req *user.Verify2FARequest) error
 }
 
 type userService struct {
-	userRepo    repository.UserRepository
-	accountRepo repository.AccountRepository
-	cardRepo    repository.CardRepository
-	jwtService  *jwt.JWTService
-	redisClient *redis.Client
-	encryptor   *crypto.Encryptor
+	userRepo        repository.UserRepository
+	accountRepo     repository.AccountRepository
+	cardRepo        repository.CardRepository
+	jwtService      *jwt.JWTService
+	redisClient     *redis.Client
+	encryptor       *crypto.Encryptor
+	securityService SecurityService // Interface for E2EE
 }
 
 func NewUserService(
@@ -45,18 +48,32 @@ func NewUserService(
 	jwtService *jwt.JWTService,
 	redisClient *redis.Client,
 	encryptor *crypto.Encryptor,
+	securityService SecurityService,
 ) UserService {
 	return &userService{
-		userRepo:    userRepo,
-		accountRepo: accountRepo,
-		cardRepo:    cardRepo,
-		jwtService:  jwtService,
-		redisClient: redisClient,
-		encryptor:   encryptor,
+		userRepo:        userRepo,
+		accountRepo:     accountRepo,
+		cardRepo:        cardRepo,
+		jwtService:      jwtService,
+		redisClient:     redisClient,
+		encryptor:       encryptor,
+		securityService: securityService,
 	}
 }
 
+func (s *userService) validateDate(dateStr string) error {
+	_, err := time.Parse("2006-01-02", dateStr)
+	return err
+}
+
 func (s *userService) Register(req *user.CreateUserRequest) (*user.User, error) {
+	// ... (Existing checks)
+	if req.DateOfBirth != nil {
+		if err := s.validateDate(*req.DateOfBirth); err != nil {
+			return nil, fmt.Errorf("invalid date of birth format, use YYYY-MM-DD")
+		}
+	}
+
 	// Check if user already exists
 	existingUser, _ := s.userRepo.GetByEmail(req.Email)
 	if existingUser != nil {
@@ -69,14 +86,28 @@ func (s *userService) Register(req *user.CreateUserRequest) (*user.User, error) 
 		return nil, fmt.Errorf("failed to hash password: %w", err)
 	}
 
-	// Parse date of birth if provided
-	var dob *time.Time
-	if req.DateOfBirth != nil {
-		parsedDOB, err := time.Parse("2006-01-02", *req.DateOfBirth)
+	// Encrypt PII (Phone)
+	var phoneEncrypted *string
+	var phoneHash string
+	if req.Phone != nil {
+		encrypted, err := s.encryptor.Encrypt(*req.Phone)
 		if err != nil {
-			return nil, fmt.Errorf("invalid date of birth format, use YYYY-MM-DD")
+			return nil, fmt.Errorf("failed to encrypt phone: %w", err)
 		}
-		dob = &parsedDOB
+		phoneEncrypted = &encrypted
+
+		// Hash Phone for Lookup
+		phoneHash = crypto.HashString(*req.Phone)
+	}
+
+	// Encrypt PII (DateOfBirth)
+	var dobEncrypted *string
+	if req.DateOfBirth != nil {
+		encrypted, err := s.encryptor.Encrypt(*req.DateOfBirth)
+		if err != nil {
+			return nil, fmt.Errorf("failed to encrypt dob: %w", err)
+		}
+		dobEncrypted = &encrypted
 	}
 
 	// Create user
@@ -84,11 +115,12 @@ func (s *userService) Register(req *user.CreateUserRequest) (*user.User, error) 
 		ID:           uuid.New(),
 		Email:        req.Email,
 		PasswordHash: passwordHash,
+		PhoneHash:    phoneHash,
 		FirstName:    req.FirstName,
 		LastName:     req.LastName,
-		Phone:        req.Phone,
-		DateOfBirth:  dob,
-		KYCStatus:    "pending",
+		Phone:        phoneEncrypted,
+		DateOfBirth:  dobEncrypted,
+		KYCStatus:    "verified",
 		IsActive:     true,
 	}
 
@@ -98,15 +130,22 @@ func (s *userService) Register(req *user.CreateUserRequest) (*user.User, error) 
 
 	// AUTO-ONBOARDING: Create first checking account
 	if err := s.createFirstAccountAndCard(newUser); err != nil {
-		// Log error but don't fail registration - user can create account manually
 		logger.Error("Failed to auto-create first account/card during registration",
 			zap.String("user_id", newUser.ID.String()),
 			zap.Error(err),
 		)
 	}
 
+	// Decrypt for response
+	if req.Phone != nil {
+		newUser.Phone = req.Phone
+	}
+	if req.DateOfBirth != nil {
+		newUser.DateOfBirth = req.DateOfBirth
+	}
 	// Remove sensitive data before returning
 	newUser.PasswordHash = ""
+	newUser.PhoneHash = ""
 
 	return newUser, nil
 }
@@ -204,6 +243,21 @@ func (s *userService) Login(req *user.LoginRequest) (*user.LoginResponse, error)
 		return nil, fmt.Errorf("email or phone number is required")
 	}
 
+	// Handle Encrypted Password (E2EE)
+	if req.EncryptedPassword != "" {
+		decrypted, err := s.securityService.Decrypt(req.EncryptedPassword)
+		if err != nil {
+			metrics.RecordAuthAttempt(false)
+			return nil, fmt.Errorf("decryption failed: %w", err)
+		}
+		req.Password = decrypted
+	}
+
+	if req.Password == "" {
+		metrics.RecordAuthAttempt(false)
+		return nil, fmt.Errorf("password is required")
+	}
+
 	// Get user by email or phone
 	if req.Email != "" {
 		u, err = s.userRepo.GetByEmail(req.Email)
@@ -213,7 +267,8 @@ func (s *userService) Login(req *user.LoginRequest) (*user.LoginResponse, error)
 		}
 	} else {
 		// Login by phone number
-		u, err = s.userRepo.GetByPhone(req.Phone)
+		phoneHash := crypto.HashString(req.Phone)
+		u, err = s.userRepo.GetByPhone(phoneHash)
 		if err != nil {
 			metrics.RecordAuthAttempt(false)
 			return nil, fmt.Errorf("invalid phone number or password")
@@ -235,6 +290,20 @@ func (s *userService) Login(req *user.LoginRequest) (*user.LoginResponse, error)
 		return nil, fmt.Errorf("invalid phone number or password")
 	}
 
+	// Decrypt PII for response
+	if u.Phone != nil {
+		decrypted, err := s.encryptor.Decrypt(*u.Phone)
+		if err == nil {
+			u.Phone = &decrypted
+		}
+	}
+	if u.DateOfBirth != nil {
+		decrypted, err := s.encryptor.Decrypt(*u.DateOfBirth)
+		if err == nil {
+			u.DateOfBirth = &decrypted
+		}
+	}
+
 	// Generate JWT token
 	token, expiresAt, err := s.jwtService.GenerateToken(u.ID, u.Email, "customer")
 	if err != nil {
@@ -248,6 +317,7 @@ func (s *userService) Login(req *user.LoginRequest) (*user.LoginResponse, error)
 
 	// Remove sensitive data
 	u.PasswordHash = ""
+	u.PhoneHash = ""
 
 	// Generate Refresh token
 	refreshToken, refreshExpiresAt, err := s.jwtService.GenerateRefreshToken()
@@ -291,7 +361,22 @@ func (s *userService) GetProfile(userID uuid.UUID) (*user.User, error) {
 		return nil, err
 	}
 
+	// Decrypt PII
+	if u.Phone != nil {
+		decrypted, err := s.encryptor.Decrypt(*u.Phone)
+		if err == nil {
+			u.Phone = &decrypted
+		}
+	}
+	if u.DateOfBirth != nil {
+		decrypted, err := s.encryptor.Decrypt(*u.DateOfBirth)
+		if err == nil {
+			u.DateOfBirth = &decrypted
+		}
+	}
+
 	u.PasswordHash = ""
+	u.PhoneHash = ""
 	return u, nil
 }
 
@@ -305,14 +390,22 @@ func (s *userService) UpdateProfile(userID uuid.UUID, req *user.UpdateUserReques
 		updates["last_name"] = *req.LastName
 	}
 	if req.Phone != nil {
-		updates["phone"] = *req.Phone
+		encrypted, err := s.encryptor.Encrypt(*req.Phone)
+		if err != nil {
+			return nil, fmt.Errorf("failed to encrypt phone: %w", err)
+		}
+		updates["phone"] = encrypted
+		updates["phone_hash"] = crypto.HashString(*req.Phone)
 	}
 	if req.DateOfBirth != nil {
-		parsedDOB, err := time.Parse("2006-01-02", *req.DateOfBirth)
-		if err != nil {
-			return nil, fmt.Errorf("invalid date of birth format")
+		if err := s.validateDate(*req.DateOfBirth); err != nil {
+			return nil, fmt.Errorf("invalid date of birth format, use YYYY-MM-DD")
 		}
-		updates["date_of_birth"] = parsedDOB
+		encrypted, err := s.encryptor.Encrypt(*req.DateOfBirth)
+		if err != nil {
+			return nil, fmt.Errorf("failed to encrypt dob: %w", err)
+		}
+		updates["date_of_birth"] = encrypted
 	}
 
 	if len(updates) == 0 {
@@ -385,49 +478,49 @@ func (s *userService) RefreshToken(refreshToken string) (*user.LoginResponse, er
 	}, nil
 }
 
-func (s *userService) ForgotPassword(req *user.ForgotPasswordRequest) error {
+func (s *userService) ForgotPassword(req *user.ForgotPasswordRequest) (string, error) {
 	// 1. Check if user exists (Silent fail if security paranoid, but for UX we usually check)
 	_, err := s.userRepo.GetByEmail(req.Email)
 	if err != nil {
 		// User not found
-		return fmt.Errorf("user not found")
+		return "", fmt.Errorf("user not found")
 	}
 
-	// 2. Check Rate Limit (15 minutes)
+	// 2. Check Rate Limit (1 minutes for dev)
 	// Key: rate_limit:otp:{email}
 	rateLimitKey := fmt.Sprintf("rate_limit:otp:%s", req.Email)
 	exists, err := s.redisClient.Exists(context.Background(), rateLimitKey).Result()
 	if err != nil {
-		return fmt.Errorf("redis error: %w", err)
+		return "", fmt.Errorf("redis error: %w", err)
 	}
 	if exists > 0 {
-		return fmt.Errorf("please wait 15 minutes before requesting a new OTP")
+		return "", fmt.Errorf("please wait before requesting a new OTP")
 	}
 
-	// 3. Generate 6-digit OTP
-	otp := fmt.Sprintf("%06d", crypto.GenerateSecureRandomInt(999999))
+	// 3. Generate 4-digit OTP (AS REQUESTED)
+	otp := fmt.Sprintf("%04d", crypto.GenerateSecureRandomInt(9999))
 
 	// 4. Store OTP in Redis with 15m TTL
 	// Key: otp:{email}
 	otpKey := fmt.Sprintf("otp:%s", req.Email)
 	err = s.redisClient.Set(context.Background(), otpKey, otp, 15*time.Minute).Err()
 	if err != nil {
-		return fmt.Errorf("failed to store OTP: %w", err)
+		return "", fmt.Errorf("failed to store OTP: %w", err)
 	}
 
-	// 5. Set Rate Limit Key (15m TTL)
-	err = s.redisClient.Set(context.Background(), rateLimitKey, "1", 15*time.Minute).Err()
+	// 5. Set Rate Limit Key (1m TTL for dev convenience)
+	err = s.redisClient.Set(context.Background(), rateLimitKey, "1", 1*time.Minute).Err()
 	if err != nil {
-		return fmt.Errorf("failed to set rate limit: %w", err)
+		return "", fmt.Errorf("failed to set rate limit: %w", err)
 	}
 
-	// 6. Send OTP (Mock for now)
-	logger.Info("🔑 [MOCK EMAIL] OTP Sent",
+	// 6. Send OTP (Mock for now, return to caller)
+	logger.Info("🔑 [MOCK EMAIL] OTP Generated",
 		zap.String("email", req.Email),
 		zap.String("otp_code", otp),
 	)
 
-	return nil
+	return otp, nil
 }
 
 func (s *userService) ResetPassword(req *user.ResetPasswordRequest) error {
@@ -467,5 +560,53 @@ func (s *userService) ResetPassword(req *user.ResetPasswordRequest) error {
 	s.redisClient.Del(context.Background(), otpKey)
 
 	logger.Info("✅ Password reset successfully", zap.String("email", req.Email))
+	return nil
+}
+
+func (s *userService) ChangePassword(userID uuid.UUID, req *user.ChangePasswordRequest) error {
+	u, err := s.userRepo.GetByID(userID)
+	if err != nil {
+		return fmt.Errorf("user not found")
+	}
+
+	// Verify old password
+	if !crypto.CheckPassword(req.OldPassword, u.PasswordHash) {
+		return fmt.Errorf("invalid old password")
+	}
+
+	// Hash new password
+	newHash, err := crypto.HashPassword(req.NewPassword)
+	if err != nil {
+		return fmt.Errorf("failed to hash password: %w", err)
+	}
+
+	updates := map[string]interface{}{
+		"password_hash": newHash,
+	}
+	if err := s.userRepo.Update(userID, updates); err != nil {
+		return fmt.Errorf("failed to update password: %w", err)
+	}
+
+	return nil
+}
+
+func (s *userService) Verify2FA(req *user.Verify2FARequest) error {
+	// Verify OTP from Redis
+	// Key: otp:{email}
+	otpKey := fmt.Sprintf("otp:%s", req.Email)
+	storedOTP, err := s.redisClient.Get(context.Background(), otpKey).Result()
+	if err == redis.Nil {
+		return fmt.Errorf("invalid or expired OTP")
+	} else if err != nil {
+		return fmt.Errorf("redis error: %w", err)
+	}
+
+	if storedOTP != req.OTP {
+		return fmt.Errorf("invalid OTP code")
+	}
+
+	// Delete OTP after successful verification (optional, depending on flow. For now, yes to prevent replay)
+	s.redisClient.Del(context.Background(), otpKey)
+
 	return nil
 }

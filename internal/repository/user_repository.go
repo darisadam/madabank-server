@@ -34,8 +34,8 @@ func NewUserRepository(db *sql.DB) UserRepository {
 
 func (r *userRepository) Create(u *user.User) error {
 	query := `
-		INSERT INTO users (id, email, password_hash, first_name, last_name, phone, date_of_birth, kyc_status, is_active)
-		VALUES ($1, $2, $3, $4, $5, $6, $7, $8, $9)
+		INSERT INTO users (id, email, password_hash, phone_hash, first_name, last_name, phone, date_of_birth, kyc_status, is_active)
+		VALUES ($1, $2, $3, $4, $5, $6, $7, $8, $9, $10)
 		RETURNING created_at, updated_at
 	`
 
@@ -44,6 +44,7 @@ func (r *userRepository) Create(u *user.User) error {
 		u.ID,
 		u.Email,
 		u.PasswordHash,
+		u.PhoneHash,
 		u.FirstName,
 		u.LastName,
 		u.Phone,
@@ -61,7 +62,7 @@ func (r *userRepository) Create(u *user.User) error {
 
 func (r *userRepository) GetByID(id uuid.UUID) (*user.User, error) {
 	query := `
-		SELECT id, email, password_hash, first_name, last_name, phone, date_of_birth, 
+		SELECT id, email, password_hash, phone_hash, first_name, last_name, phone, date_of_birth, 
 		       kyc_status, is_active, created_at, updated_at, deleted_at
 		FROM users
 		WHERE id = $1 AND deleted_at IS NULL
@@ -72,6 +73,7 @@ func (r *userRepository) GetByID(id uuid.UUID) (*user.User, error) {
 		&u.ID,
 		&u.Email,
 		&u.PasswordHash,
+		&u.PhoneHash,
 		&u.FirstName,
 		&u.LastName,
 		&u.Phone,
@@ -95,7 +97,7 @@ func (r *userRepository) GetByID(id uuid.UUID) (*user.User, error) {
 
 func (r *userRepository) GetByEmail(email string) (*user.User, error) {
 	query := `
-		SELECT id, email, password_hash, first_name, last_name, phone, date_of_birth,
+		SELECT id, email, password_hash, phone_hash, first_name, last_name, phone, date_of_birth,
 		       kyc_status, is_active, created_at, updated_at, deleted_at
 		FROM users
 		WHERE email = $1 AND deleted_at IS NULL
@@ -106,6 +108,7 @@ func (r *userRepository) GetByEmail(email string) (*user.User, error) {
 		&u.ID,
 		&u.Email,
 		&u.PasswordHash,
+		&u.PhoneHash,
 		&u.FirstName,
 		&u.LastName,
 		&u.Phone,
@@ -127,19 +130,20 @@ func (r *userRepository) GetByEmail(email string) (*user.User, error) {
 	return u, nil
 }
 
-func (r *userRepository) GetByPhone(phone string) (*user.User, error) {
+func (r *userRepository) GetByPhone(phoneHash string) (*user.User, error) {
 	query := `
-		SELECT id, email, password_hash, first_name, last_name, phone, date_of_birth,
+		SELECT id, email, password_hash, phone_hash, first_name, last_name, phone, date_of_birth,
 		       kyc_status, is_active, created_at, updated_at, deleted_at
 		FROM users
-		WHERE phone = $1 AND deleted_at IS NULL
+		WHERE phone_hash = $1 AND deleted_at IS NULL
 	`
 
 	u := &user.User{}
-	err := r.db.QueryRow(query, phone).Scan(
+	err := r.db.QueryRow(query, phoneHash).Scan(
 		&u.ID,
 		&u.Email,
 		&u.PasswordHash,
+		&u.PhoneHash,
 		&u.FirstName,
 		&u.LastName,
 		&u.Phone,

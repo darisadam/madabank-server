@@ -64,12 +64,22 @@ func (m *MockUserService) RefreshToken(token string) (*user.LoginResponse, error
 	return args.Get(0).(*user.LoginResponse), args.Error(1)
 }
 
-func (m *MockUserService) ForgotPassword(req *user.ForgotPasswordRequest) error {
+func (m *MockUserService) ForgotPassword(req *user.ForgotPasswordRequest) (string, error) {
+	args := m.Called(req)
+	return args.String(0), args.Error(1)
+}
+
+func (m *MockUserService) ResetPassword(req *user.ResetPasswordRequest) error {
 	args := m.Called(req)
 	return args.Error(0)
 }
 
-func (m *MockUserService) ResetPassword(req *user.ResetPasswordRequest) error {
+func (m *MockUserService) ChangePassword(userID uuid.UUID, req *user.ChangePasswordRequest) error {
+	args := m.Called(userID, req)
+	return args.Error(0)
+}
+
+func (m *MockUserService) Verify2FA(req *user.Verify2FARequest) error {
 	args := m.Called(req)
 	return args.Error(0)
 }
@@ -430,7 +440,7 @@ func TestUserHandler_ForgotPassword_Success(t *testing.T) {
 	router := setupRouter()
 	router.POST("/forgot-password", handler.ForgotPassword)
 
-	mockService.On("ForgotPassword", mock.AnythingOfType("*user.ForgotPasswordRequest")).Return(nil)
+	mockService.On("ForgotPassword", mock.AnythingOfType("*user.ForgotPasswordRequest")).Return("1234", nil)
 
 	reqBody := `{"email":"test@example.com"}`
 	req, _ := http.NewRequest("POST", "/forgot-password", bytes.NewBufferString(reqBody))

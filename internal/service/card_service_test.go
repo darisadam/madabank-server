@@ -60,20 +60,21 @@ func (m *MockCardRepository) GenerateCVV() string {
 	return args.String(0)
 }
 
-func setupCardServiceTest(t *testing.T) (*cardService, *MockCardRepository, *MockAccountRepository, *MockUserRepository) {
+func setupCardServiceTest(t *testing.T) (*cardService, *MockCardRepository, *MockAccountRepository, *MockUserRepository, *MockSecurityService) {
 	cardRepo := new(MockCardRepository)
 	accountRepo := new(MockAccountRepository)
 	userRepo := new(MockUserRepository)
+	mockSecuritySvc := new(MockSecurityService)
 
 	encryptor, err := crypto.NewEncryptor("12345678901234567890123456789012") // 32 bytes
 	assert.NoError(t, err)
 
-	svc := NewCardService(cardRepo, accountRepo, userRepo, encryptor).(*cardService)
-	return svc, cardRepo, accountRepo, userRepo
+	svc := NewCardService(cardRepo, accountRepo, userRepo, encryptor, mockSecuritySvc).(*cardService)
+	return svc, cardRepo, accountRepo, userRepo, mockSecuritySvc
 }
 
 func TestCreateCard_Success(t *testing.T) {
-	svc, cardRepo, accountRepo, _ := setupCardServiceTest(t)
+	svc, cardRepo, accountRepo, _, _ := setupCardServiceTest(t)
 	userID := uuid.New()
 	accountID := uuid.New()
 
@@ -109,7 +110,7 @@ func TestCreateCard_Success(t *testing.T) {
 }
 
 func TestCreateCard_InvalidAccountID(t *testing.T) {
-	svc, _, _, _ := setupCardServiceTest(t)
+	svc, _, _, _, _ := setupCardServiceTest(t)
 	userID := uuid.New()
 
 	req := &card.CreateCardRequest{
@@ -123,7 +124,7 @@ func TestCreateCard_InvalidAccountID(t *testing.T) {
 }
 
 func TestCreateCard_AccountNotFound(t *testing.T) {
-	svc, _, accountRepo, _ := setupCardServiceTest(t)
+	svc, _, accountRepo, _, _ := setupCardServiceTest(t)
 	userID := uuid.New()
 	accountID := uuid.New()
 
@@ -138,7 +139,7 @@ func TestCreateCard_AccountNotFound(t *testing.T) {
 }
 
 func TestCreateCard_Unauthorized(t *testing.T) {
-	svc, _, accountRepo, _ := setupCardServiceTest(t)
+	svc, _, accountRepo, _, _ := setupCardServiceTest(t)
 	userID := uuid.New()
 	otherUserID := uuid.New()
 	accountID := uuid.New()
@@ -158,7 +159,7 @@ func TestCreateCard_Unauthorized(t *testing.T) {
 }
 
 func TestCreateCard_OneCardPerAccountLimit(t *testing.T) {
-	svc, cardRepo, accountRepo, _ := setupCardServiceTest(t)
+	svc, cardRepo, accountRepo, _, _ := setupCardServiceTest(t)
 	userID := uuid.New()
 	accountID := uuid.New()
 
@@ -187,7 +188,7 @@ func TestCreateCard_OneCardPerAccountLimit(t *testing.T) {
 }
 
 func TestGetUserCards_Success(t *testing.T) {
-	svc, cardRepo, accountRepo, _ := setupCardServiceTest(t)
+	svc, cardRepo, accountRepo, _, _ := setupCardServiceTest(t)
 	userID := uuid.New()
 	accountID := uuid.New()
 
@@ -223,7 +224,7 @@ func TestGetUserCards_Success(t *testing.T) {
 }
 
 func TestGetCardDetails_Success(t *testing.T) {
-	svc, cardRepo, accountRepo, userRepo := setupCardServiceTest(t)
+	svc, cardRepo, accountRepo, userRepo, _ := setupCardServiceTest(t)
 	userID := uuid.New()
 	cardID := uuid.New()
 	accountID := uuid.New()
@@ -265,7 +266,7 @@ func TestGetCardDetails_Success(t *testing.T) {
 }
 
 func TestGetCardDetails_InvalidPassword(t *testing.T) {
-	svc, _, _, userRepo := setupCardServiceTest(t)
+	svc, _, _, userRepo, _ := setupCardServiceTest(t)
 	userID := uuid.New()
 	cardID := uuid.New()
 	correctHash, _ := crypto.HashPassword("correct")
@@ -282,7 +283,7 @@ func TestGetCardDetails_InvalidPassword(t *testing.T) {
 }
 
 func TestBlockCard_Success(t *testing.T) {
-	svc, cardRepo, accountRepo, _ := setupCardServiceTest(t)
+	svc, cardRepo, accountRepo, _, _ := setupCardServiceTest(t)
 	userID := uuid.New()
 	cardID := uuid.New()
 	accountID := uuid.New()
@@ -309,7 +310,7 @@ func TestBlockCard_Success(t *testing.T) {
 }
 
 func TestDeleteCard_Success(t *testing.T) {
-	svc, cardRepo, accountRepo, _ := setupCardServiceTest(t)
+	svc, cardRepo, accountRepo, _, _ := setupCardServiceTest(t)
 	userID := uuid.New()
 	cardID := uuid.New()
 	accountID := uuid.New()
@@ -332,7 +333,7 @@ func TestDeleteCard_Success(t *testing.T) {
 }
 
 func TestDeleteCard_Unauthorized(t *testing.T) {
-	svc, cardRepo, accountRepo, _ := setupCardServiceTest(t)
+	svc, cardRepo, accountRepo, _, _ := setupCardServiceTest(t)
 	userID := uuid.New()
 	otherUserID := uuid.New()
 	cardID := uuid.New()

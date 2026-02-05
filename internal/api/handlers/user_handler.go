@@ -204,12 +204,18 @@ func (h *UserHandler) ForgotPassword(c *gin.Context) {
 		return
 	}
 
-	if err := h.userService.ForgotPassword(&req); err != nil {
+	otp, err := h.userService.ForgotPassword(&req)
+	if err != nil {
 		c.JSON(http.StatusBadRequest, gin.H{"error": err.Error()})
 		return
 	}
 
-	c.JSON(http.StatusOK, gin.H{"message": "If this email exists, an OTP has been sent."})
+	// Return OTP in response for development/testing (as requested)
+	// In production, this field should be omitted or empty.
+	c.JSON(http.StatusOK, gin.H{
+		"message":  "OTP sent (dev mode: check 'otp_code' field)",
+		"otp_code": otp,
+	})
 }
 
 // ResetPassword godoc
@@ -235,4 +241,72 @@ func (h *UserHandler) ResetPassword(c *gin.Context) {
 	}
 
 	c.JSON(http.StatusOK, gin.H{"message": "Password reset successfully"})
+}
+
+// ChangePassword godoc
+// @Summary Change user password
+// @Description Change authenticated user's password
+// @Tags auth
+// @Accept json
+// @Produce json
+// @Security BearerAuth
+// @Param request body user.ChangePasswordRequest true "Change Password"
+// @Success 200 {object} map[string]string
+// @Failure 400 {object} map[string]string
+// @Failure 401 {object} map[string]string
+// @Router /api/v1/auth/change-password [post]
+func (h *UserHandler) ChangePassword(c *gin.Context) {
+	// Get User ID from context (Requires Auth Middleware)
+	userID, exists := c.Get("user_id")
+	if !exists {
+		c.JSON(http.StatusUnauthorized, gin.H{"error": "unauthorized"})
+		return
+	}
+
+	var req user.ChangePasswordRequest
+	if err := c.ShouldBindJSON(&req); err != nil {
+		c.JSON(http.StatusBadRequest, gin.H{"error": err.Error()})
+		return
+	}
+
+	if err := h.userService.ChangePassword(userID.(uuid.UUID), &req); err != nil {
+		c.JSON(http.StatusBadRequest, gin.H{"error": err.Error()})
+		return
+	}
+
+	c.JSON(http.StatusOK, gin.H{"message": "Password changed successfully"})
+}
+
+// Verify2FA godoc
+// @Summary Verify 2FA OTP
+// @Description Verify OTP for sensitive actions
+// @Tags auth
+// @Accept json
+// @Produce json
+// @Security BearerAuth
+// @Param request body user.Verify2FARequest true "Verify 2FA"
+// @Success 200 {object} map[string]string
+// @Failure 400 {object} map[string]string
+// @Router /api/v1/auth/2fa/verify [post]
+func (h *UserHandler) Verify2FA(c *gin.Context) {
+	// Verify user is authenticated (optional, depends on flow)
+	// For "sensitive actions", yes, they should be logged in.
+	_, exists := c.Get("user_id")
+	if !exists {
+		c.JSON(http.StatusUnauthorized, gin.H{"error": "unauthorized"})
+		return
+	}
+
+	var req user.Verify2FARequest
+	if err := c.ShouldBindJSON(&req); err != nil {
+		c.JSON(http.StatusBadRequest, gin.H{"error": err.Error()})
+		return
+	}
+
+	if err := h.userService.Verify2FA(&req); err != nil {
+		c.JSON(http.StatusUnauthorized, gin.H{"error": err.Error()})
+		return
+	}
+
+	c.JSON(http.StatusOK, gin.H{"message": "2FA verified successfully"})
 }

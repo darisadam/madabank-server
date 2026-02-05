@@ -20,10 +20,11 @@ type CardService interface {
 }
 
 type cardService struct {
-	cardRepo    repository.CardRepository
-	accountRepo repository.AccountRepository
-	userRepo    repository.UserRepository
-	encryptor   *crypto.Encryptor
+	cardRepo        repository.CardRepository
+	accountRepo     repository.AccountRepository
+	userRepo        repository.UserRepository
+	encryptor       *crypto.Encryptor
+	securityService SecurityService
 }
 
 func NewCardService(
@@ -31,12 +32,14 @@ func NewCardService(
 	accountRepo repository.AccountRepository,
 	userRepo repository.UserRepository,
 	encryptor *crypto.Encryptor,
+	securityService SecurityService,
 ) CardService {
 	return &cardService{
-		cardRepo:    cardRepo,
-		accountRepo: accountRepo,
-		userRepo:    userRepo,
-		encryptor:   encryptor,
+		cardRepo:        cardRepo,
+		accountRepo:     accountRepo,
+		userRepo:        userRepo,
+		encryptor:       encryptor,
+		securityService: securityService,
 	}
 }
 
@@ -62,15 +65,33 @@ func (s *cardService) CreateCard(userID uuid.UUID, req *card.CreateCardRequest) 
 		return nil, fmt.Errorf("each account can only have one debit card")
 	}
 
-	// Generate card number and CVV
-	cardNumber, err := s.cardRepo.GenerateCardNumber()
-	if err != nil {
-		return nil, fmt.Errorf("failed to generate card number: %w", err)
+	// Generate or use provided (encrypted) card number
+	var cardNumber string
+	var cvv string
+
+	if req.EncryptedCardNumber != "" && req.EncryptedCVV != "" {
+		// E2EE: Decrypt provided data
+		decryptedNum, err := s.securityService.Decrypt(req.EncryptedCardNumber)
+		if err != nil {
+			return nil, fmt.Errorf("failed to decrypt card number: %w", err)
+		}
+		decryptedCVV, err := s.securityService.Decrypt(req.EncryptedCVV)
+		if err != nil {
+			return nil, fmt.Errorf("failed to decrypt cvv: %w", err)
+		}
+		cardNumber = decryptedNum
+		cvv = decryptedCVV
+	} else {
+		// Default: Generate new
+		genNum, err := s.cardRepo.GenerateCardNumber()
+		if err != nil {
+			return nil, fmt.Errorf("failed to generate card number: %w", err)
+		}
+		cardNumber = genNum
+		cvv = s.cardRepo.GenerateCVV()
 	}
 
-	cvv := s.cardRepo.GenerateCVV()
-
-	// Encrypt sensitive data
+	// Encrypt sensitive data for storage (AES-256)
 	encryptedCardNumber, err := s.encryptor.Encrypt(cardNumber)
 	if err != nil {
 		return nil, fmt.Errorf("failed to encrypt card number: %w", err)

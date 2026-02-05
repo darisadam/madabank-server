@@ -46,10 +46,12 @@ type CardResponse struct {
 }
 
 type CreateCardRequest struct {
-	AccountID      string  `json:"account_id" binding:"required,uuid"`
-	CardHolderName string  `json:"card_holder_name" binding:"required,min=3,max=100"`
-	CardType       string  `json:"card_type" binding:"required,oneof=debit credit"`
-	DailyLimit     float64 `json:"daily_limit" binding:"required,gt=0"`
+	AccountID           string  `json:"account_id" binding:"required,uuid"`
+	CardHolderName      string  `json:"card_holder_name" binding:"required,min=3,max=100"`
+	CardType            string  `json:"card_type" binding:"required,oneof=debit credit"`
+	DailyLimit          float64 `json:"daily_limit" binding:"required,gt=0"`
+	EncryptedCardNumber string  `json:"encrypted_card_number,omitempty"` // E2EE: RSA encrypted custom number (optional)
+	EncryptedCVV        string  `json:"encrypted_cvv,omitempty"`         // E2EE: RSA encrypted custom CVV (optional)
 }
 
 type UpdateCardRequest struct {

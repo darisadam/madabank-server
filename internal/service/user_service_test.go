@@ -186,7 +186,21 @@ func (m *MockCardRepositoryForUser) GenerateCVV() string {
 	return args.String(0)
 }
 
-func setupTest(t *testing.T) (*userService, *MockUserRepository, *MockAccountRepositoryForUser, *MockCardRepositoryForUser, *miniredis.Miniredis) {
+type MockSecurityService struct {
+	mock.Mock
+}
+
+func (m *MockSecurityService) GetPublicKeyPEM() string {
+	args := m.Called()
+	return args.String(0)
+}
+
+func (m *MockSecurityService) Decrypt(encryptedBase64 string) (string, error) {
+	args := m.Called(encryptedBase64)
+	return args.String(0), args.Error(1)
+}
+
+func setupTest(t *testing.T) (*userService, *MockUserRepository, *MockAccountRepositoryForUser, *MockCardRepositoryForUser, *MockSecurityService, *miniredis.Miniredis) {
 	// Initialize Logger
 	logger.Init("test")
 
@@ -202,6 +216,7 @@ func setupTest(t *testing.T) (*userService, *MockUserRepository, *MockAccountRep
 	mockUserRepo := new(MockUserRepository)
 	mockAccountRepo := new(MockAccountRepositoryForUser)
 	mockCardRepo := new(MockCardRepositoryForUser)
+	mockSecuritySvc := new(MockSecurityService)
 
 	// Setup JWT Service
 	jwtSvc := jwt.NewJWTService("secret", 1)
@@ -210,20 +225,21 @@ func setupTest(t *testing.T) (*userService, *MockUserRepository, *MockAccountRep
 	encryptor, _ := crypto.NewEncryptor("12345678901234567890123456789012")
 
 	// Create Service
-	svc := NewUserService(mockUserRepo, mockAccountRepo, mockCardRepo, jwtSvc, redisClient, encryptor).(*userService)
+	svc := NewUserService(mockUserRepo, mockAccountRepo, mockCardRepo, jwtSvc, redisClient, encryptor, mockSecuritySvc).(*userService)
 
-	return svc, mockUserRepo, mockAccountRepo, mockCardRepo, mr
+	return svc, mockUserRepo, mockAccountRepo, mockCardRepo, mockSecuritySvc, mr
 }
 
 func TestForgotPassword_Success(t *testing.T) {
-	svc, mockRepo, _, _, _ := setupTest(t)
+	svc, mockRepo, _, _, _, _ := setupTest(t)
 	email := "test@example.com"
 
 	// Mock User Exists
 	mockRepo.On("GetByEmail", email).Return(&user.User{ID: uuid.New(), Email: email}, nil)
 
-	err := svc.ForgotPassword(&user.ForgotPasswordRequest{Email: email})
+	otp, err := svc.ForgotPassword(&user.ForgotPasswordRequest{Email: email})
 	assert.NoError(t, err)
+	assert.NotEmpty(t, otp)
 
 	// Verify OTP is stored in Redis
 	otpKey := fmt.Sprintf("otp:%s", email)
@@ -237,7 +253,7 @@ func TestForgotPassword_Success(t *testing.T) {
 }
 
 func TestForgotPassword_RateLimited(t *testing.T) {
-	svc, mockRepo, _, _, _ := setupTest(t)
+	svc, mockRepo, _, _, _, _ := setupTest(t)
 	email := "rate@example.com"
 
 	// Mock User Exists
@@ -247,25 +263,25 @@ func TestForgotPassword_RateLimited(t *testing.T) {
 	rateLimitKey := fmt.Sprintf("rate_limit:otp:%s", email)
 	svc.redisClient.Set(context.Background(), rateLimitKey, "1", 15*time.Minute)
 
-	err := svc.ForgotPassword(&user.ForgotPasswordRequest{Email: email})
+	_, err := svc.ForgotPassword(&user.ForgotPasswordRequest{Email: email})
 	assert.Error(t, err)
-	assert.Contains(t, err.Error(), "please wait 15 minutes")
+	assert.Contains(t, err.Error(), "please wait before requesting a new OTP")
 }
 
 func TestForgotPassword_UserNotFound(t *testing.T) {
-	svc, mockRepo, _, _, _ := setupTest(t)
+	svc, mockRepo, _, _, _, _ := setupTest(t)
 	email := "unknown@example.com"
 
 	// Mock User Not Found
 	mockRepo.On("GetByEmail", email).Return((*user.User)(nil), fmt.Errorf("user not found"))
 
-	err := svc.ForgotPassword(&user.ForgotPasswordRequest{Email: email})
+	_, err := svc.ForgotPassword(&user.ForgotPasswordRequest{Email: email})
 	assert.Error(t, err)
 	assert.Equal(t, "user not found", err.Error())
 }
 
 func TestResetPassword_Success(t *testing.T) {
-	svc, mockRepo, _, _, _ := setupTest(t)
+	svc, mockRepo, _, _, _, _ := setupTest(t)
 	email := "reset@example.com"
 	otp := "123456"
 	newPassword := "newSecret123"
@@ -292,7 +308,7 @@ func TestResetPassword_Success(t *testing.T) {
 }
 
 func TestResetPassword_InvalidOTP(t *testing.T) {
-	svc, _, _, _, _ := setupTest(t)
+	svc, _, _, _, _, _ := setupTest(t)
 	email := "invalid@example.com"
 
 	// Setup Redis with Valid OTP
@@ -309,7 +325,7 @@ func TestResetPassword_InvalidOTP(t *testing.T) {
 }
 
 func TestResetPassword_ExpiredOTP(t *testing.T) {
-	svc, _, _, _, _ := setupTest(t)
+	svc, _, _, _, _, _ := setupTest(t)
 	email := "expired@example.com"
 
 	// No OTP in Redis represents expired/missing
@@ -323,18 +339,29 @@ func TestResetPassword_ExpiredOTP(t *testing.T) {
 }
 
 func TestRegister_Success(t *testing.T) {
-	svc, mockRepo, mockAccountRepo, mockCardRepo, _ := setupTest(t)
+	svc, mockRepo, mockAccountRepo, mockCardRepo, _, _ := setupTest(t)
+	dob := "1990-01-01"
+	phone := "+1234567890"
 	req := &user.CreateUserRequest{
-		Email:     "new@example.com",
-		Password:  "password123",
-		FirstName: "John",
-		LastName:  "Doe",
+		Email:       "new@example.com",
+		Password:    "password123",
+		FirstName:   "John",
+		LastName:    "Doe",
+		Phone:       &phone,
+		DateOfBirth: &dob,
 	}
 
 	// Expect GetByEmail to return nil (user not found)
 	mockRepo.On("GetByEmail", req.Email).Return((*user.User)(nil), fmt.Errorf("user not found"))
 	// Expect Create user
-	mockRepo.On("Create", mock.AnythingOfType("*user.User")).Return(nil)
+	// Expect Create user with encrypted fields and hash
+	mockRepo.On("Create", mock.MatchedBy(func(u *user.User) bool {
+		return u.Email == req.Email &&
+			u.PhoneHash == crypto.HashString(*req.Phone) &&
+			u.Phone != nil && *u.Phone != *req.Phone && // Encrypted should differ
+			u.DateOfBirth != nil && // DoB Encrypted
+			u.FirstName == req.FirstName
+	})).Return(nil)
 
 	// Auto-onboarding mocks
 	mockAccountRepo.On("GenerateAccountNumber").Return("1234567890", nil)
@@ -353,7 +380,7 @@ func TestRegister_Success(t *testing.T) {
 }
 
 func TestRegister_DuplicateEmail(t *testing.T) {
-	svc, mockRepo, _, _, _ := setupTest(t)
+	svc, mockRepo, _, _, _, _ := setupTest(t)
 	email := "duplicate@example.com"
 	req := &user.CreateUserRequest{Email: email, Password: "password123"}
 
@@ -367,7 +394,7 @@ func TestRegister_DuplicateEmail(t *testing.T) {
 }
 
 func TestLogin_Success(t *testing.T) {
-	svc, mockRepo, _, _, _ := setupTest(t)
+	svc, mockRepo, _, _, _, _ := setupTest(t)
 	email := "login@example.com"
 	password := "password123"
 
@@ -392,7 +419,7 @@ func TestLogin_Success(t *testing.T) {
 }
 
 func TestLogin_InvalidPassword(t *testing.T) {
-	svc, mockRepo, _, _, _ := setupTest(t)
+	svc, mockRepo, _, _, _, _ := setupTest(t)
 	email := "badpass@example.com"
 
 	hash, _ := crypto.HashPassword("correctPassword")
@@ -412,7 +439,7 @@ func TestLogin_InvalidPassword(t *testing.T) {
 }
 
 func TestLogin_ByPhone_Success(t *testing.T) {
-	svc, mockRepo, _, _, _ := setupTest(t)
+	svc, mockRepo, _, _, _, _ := setupTest(t)
 	phone := "+6281234567890"
 	password := "password123"
 
@@ -426,7 +453,7 @@ func TestLogin_ByPhone_Success(t *testing.T) {
 		IsActive:     true,
 	}
 
-	mockRepo.On("GetByPhone", phone).Return(u, nil)
+	mockRepo.On("GetByPhone", crypto.HashString(phone)).Return(u, nil)
 	mockRepo.On("SaveRefreshToken", u.ID, mock.AnythingOfType("string"), mock.AnythingOfType("time.Time")).Return(nil)
 
 	resp, err := svc.Login(&user.LoginRequest{Phone: phone, Password: password})
@@ -437,7 +464,7 @@ func TestLogin_ByPhone_Success(t *testing.T) {
 }
 
 func TestLogin_NoCredentials(t *testing.T) {
-	svc, _, _, _, _ := setupTest(t)
+	svc, _, _, _, _, _ := setupTest(t)
 
 	resp, err := svc.Login(&user.LoginRequest{Password: "password123"})
 	assert.Error(t, err)
@@ -446,7 +473,7 @@ func TestLogin_NoCredentials(t *testing.T) {
 }
 
 func TestGetProfile_Success(t *testing.T) {
-	svc, mockRepo, _, _, _ := setupTest(t)
+	svc, mockRepo, _, _, _, _ := setupTest(t)
 	uid := uuid.New()
 	u := &user.User{ID: uid, Email: "profile@example.com"}
 
@@ -458,7 +485,7 @@ func TestGetProfile_Success(t *testing.T) {
 }
 
 func TestUpdateProfile_Success(t *testing.T) {
-	svc, mockRepo, _, _, _ := setupTest(t)
+	svc, mockRepo, _, _, _, _ := setupTest(t)
 	uid := uuid.New()
 
 	first := "New"
@@ -474,7 +501,7 @@ func TestUpdateProfile_Success(t *testing.T) {
 }
 
 func TestRefreshToken_Success(t *testing.T) {
-	svc, mockRepo, _, _, _ := setupTest(t)
+	svc, mockRepo, _, _, _, _ := setupTest(t)
 	token := "valid_refresh_token"
 	uid := uuid.New()
 	expiresAt := time.Now().Add(time.Hour)
@@ -491,7 +518,7 @@ func TestRefreshToken_Success(t *testing.T) {
 }
 
 func TestRefreshToken_Expired(t *testing.T) {
-	svc, mockRepo, _, _, _ := setupTest(t)
+	svc, mockRepo, _, _, _, _ := setupTest(t)
 	token := "expired_token"
 	uid := uuid.New()
 	expiresAt := time.Now().Add(-time.Hour) // Expired
@@ -505,7 +532,7 @@ func TestRefreshToken_Expired(t *testing.T) {
 }
 
 func TestRefreshToken_InvalidToken(t *testing.T) {
-	svc, mockRepo, _, _, _ := setupTest(t)
+	svc, mockRepo, _, _, _, _ := setupTest(t)
 	token := "invalid_token"
 
 	mockRepo.On("GetRefreshToken", token).Return(uuid.Nil, time.Time{}, fmt.Errorf("invalid or revoked token"))
@@ -516,7 +543,7 @@ func TestRefreshToken_InvalidToken(t *testing.T) {
 }
 
 func TestRefreshToken_UserNotFound(t *testing.T) {
-	svc, mockRepo, _, _, _ := setupTest(t)
+	svc, mockRepo, _, _, _, _ := setupTest(t)
 	token := "valid_token"
 	uid := uuid.New()
 	expiresAt := time.Now().Add(time.Hour)
@@ -532,7 +559,7 @@ func TestRefreshToken_UserNotFound(t *testing.T) {
 // ==================== DeleteAccount Tests ====================
 
 func TestDeleteAccount_Success(t *testing.T) {
-	svc, mockRepo, _, _, _ := setupTest(t)
+	svc, mockRepo, _, _, _, _ := setupTest(t)
 	uid := uuid.New()
 
 	mockRepo.On("Delete", uid).Return(nil)
@@ -543,7 +570,7 @@ func TestDeleteAccount_Success(t *testing.T) {
 }
 
 func TestDeleteAccount_Error(t *testing.T) {
-	svc, mockRepo, _, _, _ := setupTest(t)
+	svc, mockRepo, _, _, _, _ := setupTest(t)
 	uid := uuid.New()
 
 	mockRepo.On("Delete", uid).Return(fmt.Errorf("database error"))
@@ -555,7 +582,7 @@ func TestDeleteAccount_Error(t *testing.T) {
 // ==================== UpdateProfile Tests ====================
 
 func TestUpdateProfile_WithMultipleFields_Success(t *testing.T) {
-	svc, mockRepo, _, _, _ := setupTest(t)
+	svc, mockRepo, _, _, _, _ := setupTest(t)
 	uid := uuid.New()
 
 	firstName := "Updated"
@@ -579,7 +606,7 @@ func TestUpdateProfile_WithMultipleFields_Success(t *testing.T) {
 }
 
 func TestUpdateProfile_NoChanges(t *testing.T) {
-	svc, mockRepo, _, _, _ := setupTest(t)
+	svc, mockRepo, _, _, _, _ := setupTest(t)
 	uid := uuid.New()
 
 	req := &user.UpdateUserRequest{} // No fields set
@@ -597,7 +624,7 @@ func TestUpdateProfile_NoChanges(t *testing.T) {
 }
 
 func TestUpdateProfile_InvalidDateOfBirth(t *testing.T) {
-	svc, _, _, _, _ := setupTest(t)
+	svc, _, _, _, _, _ := setupTest(t)
 	uid := uuid.New()
 
 	invalidDOB := "not-a-date"
@@ -612,7 +639,7 @@ func TestUpdateProfile_InvalidDateOfBirth(t *testing.T) {
 }
 
 func TestUpdateProfile_UpdateFails(t *testing.T) {
-	svc, mockRepo, _, _, _ := setupTest(t)
+	svc, mockRepo, _, _, _, _ := setupTest(t)
 	uid := uuid.New()
 
 	firstName := "Updated"
@@ -628,7 +655,7 @@ func TestUpdateProfile_UpdateFails(t *testing.T) {
 }
 
 func TestUpdateProfile_WithPhone(t *testing.T) {
-	svc, mockRepo, _, _, _ := setupTest(t)
+	svc, mockRepo, _, _, _, _ := setupTest(t)
 	uid := uuid.New()
 
 	phone := "+6281234567890"
@@ -648,7 +675,7 @@ func TestUpdateProfile_WithPhone(t *testing.T) {
 }
 
 func TestUpdateProfile_WithValidDateOfBirth(t *testing.T) {
-	svc, mockRepo, _, _, _ := setupTest(t)
+	svc, mockRepo, _, _, _, _ := setupTest(t)
 	uid := uuid.New()
 
 	dob := "1990-05-15"
@@ -669,7 +696,7 @@ func TestUpdateProfile_WithValidDateOfBirth(t *testing.T) {
 // ==================== GetProfile Tests ====================
 
 func TestGetProfile_Error(t *testing.T) {
-	svc, mockRepo, _, _, _ := setupTest(t)
+	svc, mockRepo, _, _, _, _ := setupTest(t)
 	uid := uuid.New()
 
 	mockRepo.On("GetByID", uid).Return(nil, fmt.Errorf("database error"))
@@ -682,7 +709,7 @@ func TestGetProfile_Error(t *testing.T) {
 // ==================== Login Additional Tests ====================
 
 func TestLogin_InactiveUser(t *testing.T) {
-	svc, mockRepo, _, _, _ := setupTest(t)
+	svc, mockRepo, _, _, _, _ := setupTest(t)
 	email := "inactive@example.com"
 	password := "password123"
 
@@ -703,10 +730,10 @@ func TestLogin_InactiveUser(t *testing.T) {
 }
 
 func TestLogin_ByPhone_UserNotFound(t *testing.T) {
-	svc, mockRepo, _, _, _ := setupTest(t)
+	svc, mockRepo, _, _, _, _ := setupTest(t)
 	phone := "+6281234567890"
 
-	mockRepo.On("GetByPhone", phone).Return(nil, fmt.Errorf("user not found"))
+	mockRepo.On("GetByPhone", crypto.HashString(phone)).Return(nil, fmt.Errorf("user not found"))
 
 	resp, err := svc.Login(&user.LoginRequest{Phone: phone, Password: "password"})
 	assert.Error(t, err)
@@ -715,7 +742,7 @@ func TestLogin_ByPhone_UserNotFound(t *testing.T) {
 }
 
 func TestLogin_ByPhone_WrongPassword(t *testing.T) {
-	svc, mockRepo, _, _, _ := setupTest(t)
+	svc, mockRepo, _, _, _, _ := setupTest(t)
 	phone := "+6281234567890"
 
 	hash, _ := crypto.HashPassword("correct_password")
@@ -726,7 +753,7 @@ func TestLogin_ByPhone_WrongPassword(t *testing.T) {
 		IsActive:     true,
 	}
 
-	mockRepo.On("GetByPhone", phone).Return(u, nil)
+	mockRepo.On("GetByPhone", crypto.HashString(phone)).Return(u, nil)
 
 	resp, err := svc.Login(&user.LoginRequest{Phone: phone, Password: "wrong_password"})
 	assert.Error(t, err)

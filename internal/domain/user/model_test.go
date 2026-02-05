@@ -38,7 +38,7 @@ func TestUser_OptionalFields(t *testing.T) {
 
 	// Set optional fields
 	phone := "+1234567890"
-	dob := time.Date(1990, 1, 1, 0, 0, 0, 0, time.UTC)
+	dob := "1990-01-01"
 	u.Phone = &phone
 	u.DateOfBirth = &dob
 

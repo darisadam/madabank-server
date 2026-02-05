@@ -10,10 +10,11 @@ type User struct {
 	ID           uuid.UUID  `json:"id"`
 	Email        string     `json:"email"`
 	PasswordHash string     `json:"-"` // Never expose in JSON
+	PhoneHash    string     `json:"-"` // Deterministic hash for lookups, never expose
 	FirstName    string     `json:"first_name"`
 	LastName     string     `json:"last_name"`
 	Phone        *string    `json:"phone,omitempty"`
-	DateOfBirth  *time.Time `json:"date_of_birth,omitempty"`
+	DateOfBirth  *string    `json:"date_of_birth,omitempty"`
 	KYCStatus    string     `json:"kyc_status"`
 	IsActive     bool       `json:"is_active"`
 	CreatedAt    time.Time  `json:"created_at"`
@@ -31,9 +32,10 @@ type CreateUserRequest struct {
 }
 
 type LoginRequest struct {
-	Email    string `json:"email,omitempty"` // Either Email or Phone is required
-	Phone    string `json:"phone,omitempty"` // Either Email or Phone is required
-	Password string `json:"password" binding:"required"`
+	Email             string `json:"email,omitempty"`              // Either Email or Phone is required
+	Phone             string `json:"phone,omitempty"`              // Either Email or Phone is required
+	Password          string `json:"password,omitempty"`           // Required unless EncryptedPassword provided
+	EncryptedPassword string `json:"encrypted_password,omitempty"` // E2EE: RSA encrypted password
 }
 
 type LoginResponse struct {
@@ -56,6 +58,16 @@ type ForgotPasswordRequest struct {
 
 type ResetPasswordRequest struct {
 	Email       string `json:"email" binding:"required,email"`
-	OTP         string `json:"otp" binding:"required,len=6"`
+	OTP         string `json:"otp" binding:"required,len=4"`
 	NewPassword string `json:"new_password" binding:"required,min=8"`
+}
+
+type ChangePasswordRequest struct {
+	OldPassword string `json:"old_password" binding:"required"`
+	NewPassword string `json:"new_password" binding:"required,min=8"`
+}
+
+type Verify2FARequest struct {
+	Email string `json:"email" binding:"required,email"`
+	OTP   string `json:"otp" binding:"required,len=4"`
 }

@@ -28,7 +28,7 @@ Create a new user account.
     "email": "user@example.com",
     "first_name": "John",
     "last_name": "Doe",
-    "kyc_status": "pending",
+    "kyc_status": "verified",
     "is_active": true,
     "created_at": "2024-01-01T00:00:00Z"
   }
@@ -101,6 +101,40 @@ Reset password using OTP.
 - **Response (200 OK):**
   ```json
   { "message": "Password reset successfully" }
+  ```
+
+### Change Password
+Change the password for the authenticated user.
+
+- **Endpoint:** `POST /auth/change-password`
+- **Auth Required:** Yes (Bearer Token)
+- **Request Body:**
+  ```json
+  {
+    "old_password": "currentPassword123",
+    "new_password": "newSecurePassword123"
+  }
+  ```
+- **Response (200 OK):**
+  ```json
+  { "message": "Password updated successfully" }
+  ```
+
+### Verify 2FA
+Verify a One-Time Password (OTP) for sensitive actions.
+
+- **Endpoint:** `POST /auth/2fa/verify`
+- **Auth Required:** Yes (Bearer Token)
+- **Request Body:**
+  ```json
+  {
+    "email": "user@example.com",
+    "otp": "123456"
+  }
+  ```
+- **Response (200 OK):**
+  ```json
+  { "message": "OTP verified successfully" }
   ```
 
 ---
